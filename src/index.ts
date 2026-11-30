@@ -1,9 +1,12 @@
-import axios, { type AxiosInstance } from "axios";
+import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { wrapper } from "axios-cookiejar-support";
 import { load as cheerioLoad } from "cheerio";
 import { JSDOM } from "jsdom";
 import { Cookie, CookieJar } from "tough-cookie";
 
+interface RetryConfig extends InternalAxiosRequestConfig {
+  _retried?: boolean;
+}
 type SchoolInfo = {
   key: string;
   value: string;
@@ -69,6 +72,7 @@ type Zeittafel = {
   from: string;
   to: string;
 }
+
 // =========
 /** gives you a new SchülerPortalApiClient instance */
 async function getSchülerportalClient(
@@ -78,44 +82,90 @@ async function getSchülerportalClient(
   await apiclient.init();
   return apiclient;
 }
+
 class SchülerPortalApiClient {
   jar: CookieJar;
   client: AxiosInstance;
   short: string = "";
   username: string = "";
   password: string = "";
-  csrf: string = "";
-  
+  private loginPromise: Promise<void> | null = null;
+
   constructor(config: SchülerPortalApiClientConfig) {
     this.short = config.short;
     this.username = config.username;
     this.password = config.password;
     this.jar = new CookieJar();
-    this.client = wrapper(axios.create({ jar: this.jar, withCredentials: true, } as any) as any) as AxiosInstance;
+    this.client = wrapper(
+      axios.create({
+        jar: this.jar,
+        withCredentials: true,
+        headers: {
+          Accept: "application/json",
+          Origin: "https://schueler.schule-infoportal.de",
+          Referer: "https://schueler.schule-infoportal.de/",
+        },
+      } as any) as any
+    ) as AxiosInstance;
+    this.setupInterceptors();
   }
-  async init() {
-    const { data } = await this.client.request({
-      method: "GET",
-      url: `https://api.schueler.schule-infoportal.de/${this.short}/api/school`,
+
+
+  private get baseUrl() {
+    return `https://api.schueler.schule-infoportal.de/${this.short}`;
+  }
+
+  /** Aktuelles Token immer frisch aus dem Jar lesen */
+  private async getCsrf(url: string): Promise<string | null> {
+    const cookies = await this.jar.getCookies(url);
+    const target = cookies.find((c) => c.key === "XSRF-TOKEN");
+    return target ? decodeURIComponent(target.value) : null;
+  }
+
+  private setupInterceptors() {
+    this.client.interceptors.request.use(async (config) => {
+      const fullUrl = axios.getUri(config);
+      const token = await this.getCsrf(fullUrl);
+      if (token) config.headers.set("X-XSRF-TOKEN", token);
+      return config;
     });
-    const cookies = await this.jar.getCookies(`https://api.schueler.schule-infoportal.de/${this.short}/api/school`);
-    const target = cookies.find(c => c.key === 'XSRF-TOKEN');
-    if(target) this.csrf = target.value;
-    await this.login();
+
+    this.client.interceptors.response.use(
+      (res) => res,
+      async (error: AxiosError) => {
+        const config = error.config as RetryConfig | undefined;
+        const status = error.response?.status;
+        const isLogin = config?.url?.endsWith("/login");
+
+        if (config && !config._retried && !isLogin && (status === 401 || status === 419)) {
+          config._retried = true;
+          await this.init();
+          return this.client.request(config);
+        }
+        throw error;
+      }
+    );
+  }
+
+  async init() {
+    if (!this.loginPromise) {
+      this.loginPromise = (async () => {
+        await this.client.get(`${this.baseUrl}/api/school`); // setzt XSRF-TOKEN + Session
+        await this.login();
+      })().finally(() => {
+        this.loginPromise = null;
+      });
+    }
+    return this.loginPromise;
   }
 
   async login() {
-    const json = JSON.stringify({ email: this.username, password: this.password });
-    await this.client.request({
-      method: "POST",
-      url: `https://api.schueler.schule-infoportal.de/${this.short}/login`,
-      headers: {
-        "Content-Type": "application/json",
-        "X-XSRF-TOKEN": decodeURIComponent(this.csrf),
-      },
-      data: json,
+    await this.client.post(`${this.baseUrl}/login`, {
+      email: this.username,
+      password: this.password,
     });
   }
+
 
   /** get school infos as key value json array */
   async getSchoolInfos(): Promise<SchoolInfo[]> {
@@ -133,10 +183,7 @@ class SchülerPortalApiClient {
     return schoolInfos;
   }
 
-  async getStundenplan(): Promise<Stundenplan[]> {
-    const url = `https://api.schueler.schule-infoportal.de/${this.short}/api/stundenplan`;
-    console.log(await this.jar.getCookieString(url));
-    
+  async getStundenplan(): Promise<Stundenplan[]> { 
     const {data} = await this.client.request({
       method: "GET",
       url: `https://api.schueler.schule-infoportal.de/${this.short}/api/stundenplan`,
