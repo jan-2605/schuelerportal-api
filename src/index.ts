@@ -2,7 +2,7 @@ import axios, { type AxiosRequestConfig, type AxiosResponse, type AxiosInstance 
 import { wrapper } from "axios-cookiejar-support";
 import { load as cheerioLoad } from "cheerio";
 import { JSDOM } from "jsdom";
-import { Cookie, CookieJar } from "tough-cookie";
+import { CookieJar } from "tough-cookie";
 
 type SchoolInfo = {
   key: string;
@@ -26,15 +26,6 @@ type SchülerPortalApiClientConfig = {
   short: string;
   username: string;
   password: string;
-};
-type SchwarzesBrettBox = {
-  id: number | null;
-  archived: Boolean;
-  dateStart: string;
-  dateEnd: string | null;
-  title: string;
-  content: string;
-  link: string | undefined;
 };
 export type SchülerportalFile = {
   name: string;
@@ -69,6 +60,13 @@ type Zeittafel = {
   from: string;
   to: string;
 }
+
+
+//Types for HTTP Responses
+type RawStundenplanEntry = { day: number; hour: number; uf: string; room: string };
+type RawZeittafelResponse = {  };
+
+
 // =========
 /** gives you a new SchülerPortalApiClient instance */
 async function getSchülerportalClient(
@@ -174,7 +172,7 @@ class SchülerPortalApiClient {
    * @param url 
    * @returns The data of the GET request
    */
-  private async authedGet(url: string): Promise<any> {
+  private async authedGet<T>(url: string): Promise<T> {
   try {
     return (await this.makeRequest("GET", url)).data;
   } catch (e) {
@@ -207,17 +205,34 @@ class SchülerPortalApiClient {
    * @returns The Stundneplan in an array with it`s day and lessons
    */
   async getStundenplan(): Promise<Stundenplan[]> {
-    const data = await this.authedGet(`${this.baseUrl}/api/stundenplan`);
-    console.log(JSON.stringify(data, null, 2));
+    const data = await this.authedGet<{ data: RawStundenplanEntry[] }>(
+      `${this.baseUrl}/api/stundenplan`
+    );
 
-    const dayMap: Record<number, Stundenplan["day"]> = {0: "monday", 1: "tuesday", 2: "wednesday", 3: "thursday", 4: "friday"};
-    const stundenplan: Stundenplan[] = data.map((item: { data: {day: number}}) => ({
-      day: dayMap[item.data.day],
+    const dayMap: Record<number, Stundenplan["day"]> = {
+      0: "monday", 1: "tuesday", 2: "wednesday", 3: "thursday", 4: "friday",
+    };
+
+    return Object.entries(dayMap).map(([dayIndex, dayName]) => ({
+      day: dayName,
+      lessons: data.data
+        .filter((entry) => entry.day === Number(dayIndex))
+        .map((entry) => ({
+          period: entry.hour,
+          subject: entry.uf,
+          teacher: "",
+          room: entry.room,
+        })),
     }))
+  }
 
-    
+  async getZeittafel(): Promise<Zeittafel[]>{
+    const data = await this.authedGet<RawZeittafelResponse>(`${this.baseUrl}/api/stundenplan`);
 
-    return stundenplan;
+    return data.zeittafel.map((z) => {
+    const [from, to] = z.value.split(" - ");
+    return { period: z.hour, from, to };
+  });
   }
 
   /** get termine of entire school */
