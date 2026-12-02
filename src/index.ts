@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance } from "axios";
+import axios, { type AxiosRequestConfig, type AxiosResponse, type AxiosInstance } from "axios";
 import { wrapper } from "axios-cookiejar-support";
 import { load as cheerioLoad } from "cheerio";
 import { JSDOM } from "jsdom";
@@ -57,7 +57,7 @@ type VertretungsPlan = {
 type Stunde = {
   period: number;
   subject: string;
-  teacher: string;
+  teacher: string | null;
   room: string;
 };
 type Stundenplan = {
@@ -75,7 +75,7 @@ async function getSchülerportalClient(
   config: SchülerPortalApiClientConfig
 ): Promise<InstanceType<typeof SchülerPortalApiClient>> {
   const apiclient = new SchülerPortalApiClient(config);
-  await apiclient.init();
+  await apiclient.login();
   return apiclient;
 }
 class SchülerPortalApiClient {
@@ -93,53 +93,105 @@ class SchülerPortalApiClient {
     this.jar = new CookieJar();
     this.client = wrapper(axios.create({ jar: this.jar, withCredentials: true, } as any) as any) as AxiosInstance;
   }
-  async init() {
-    const { data } = await this.client.request({
-      method: "GET",
-      url: `https://api.schueler.schule-infoportal.de/${this.short}/api/school`,
-    });
-    const cookies = await this.jar.getCookies(`https://api.schueler.schule-infoportal.de/${this.short}/api/school`);
-    const target = cookies.find(c => c.key === 'XSRF-TOKEN');
-    if(target) this.csrf = target.value;
-    await this.makeRequest("POST",`https://api.schueler.schule-infoportal.de/${this.short}/login`, null ,JSON.stringify({ email: this.username, password: this.password }));
+
+  private get baseUrl() {
+    return `https://api.schueler.schule-infoportal.de/${this.short}`;
   }
 
-  async login() {
-    const json = JSON.stringify({ email: this.username, password: this.password });
-    await this.client.request({
-      method: "POST",
-      url: `https://api.schueler.schule-infoportal.de/${this.short}/login`,
-      headers: {
-        "Content-Type": "application/json",
-        "X-XSRF-TOKEN": decodeURIComponent(this.csrf),
-      },
-      data: json,
-    });
-  }
-
-  async makeRequest(method: "GET" | "POST", url: string, header?: any, load?: any): Promise<any> {
-    const { data } = await this.client.request({
-      method: method,
-      url: url,
-      headers: {
-        "X-XSRF-TOKEN": decodeURIComponent(this.csrf),
-        header,
-      },
-      data: load,
-    });
+  /**
+   * Refreshes the csrf-Token for the specified URL
+   */
+  private async refreshCsrf(url: string) {
     const cookies = await this.jar.getCookies(url);
-    const target = cookies.find(c => c.key === 'XSRF-TOKEN');
-    if(target) this.csrf = target.value;
-    
-    return data;
+    const target = cookies.find((c) => c.key === "XSRF-TOKEN");
+    if (target) this.csrf = target.value;
   }
+
+  /**
+   * A Function, that makes an HHTP request and refreshes the csrf-Token before and after the request.
+   * @param method "GET" or "POST" requests
+   * @param url url for the request
+   * @param headers headers in the request, additional to the default ones
+   * @param body Data included in the request body
+   * @param extra 
+   * @returns 
+   */
+  async makeRequest(
+    method: "GET" | "POST",
+    url: string,
+    headers?: Record<string, string>,
+    body?: unknown,
+    extra?: AxiosRequestConfig
+  ): Promise<AxiosResponse> {
+    await this.refreshCsrf(url); // vor dem Request
+    try {
+      return await this.client.request({
+        method,
+        url,
+        data: body,
+        headers: {
+          "Accept": "application/json",
+          "Content-Type": "application/json",
+          "Origin": "https://schueler.schule-infoportal.de",
+          "Referer": "https://schueler.schule-infoportal.de/",
+          "X-XSRF-TOKEN": decodeURIComponent(this.csrf),
+          ...headers,
+        },
+        ...extra,
+      });
+    } finally {
+      await this.refreshCsrf(url);
+    }
+  }
+
+  /**
+   * Login
+   * @returns The Status code of the request
+   */
+  async login() {
+    await this.client.get(`${this.baseUrl}/api/school`);
+    const res = await this.makeRequest(
+      "POST",
+      `${this.baseUrl}/login`,
+      undefined,
+      { email: this.username, password: this.password },
+      { maxRedirects: 0, validateStatus: (s) => s < 400 } // 2xx und 3xx okay
+    );
+    return res.status;
+  }
+
+  /**
+   * Relogs the user, if the session expires.
+   */
+  async reLog() {
+    await this.jar.removeAllCookies();
+    this.csrf = "";
+    await this.login();
+  }
+
+  /**
+   * Makes GET request and checks, if it is still authenticated. Otherwise it relogs and tries again.
+   * @param url 
+   * @returns The data of the GET request
+   */
+  private async authedGet(url: string): Promise<any> {
+  try {
+    return (await this.makeRequest("GET", url)).data;
+  } catch (e) {
+    if (axios.isAxiosError(e) && [401, 419].includes(e.response?.status ?? 0)) {
+      await this.reLog();
+      return (await this.makeRequest("GET", url)).data;
+    }
+    throw e;
+  }
+}
 
   /** get school infos as key value json array */
   async getSchoolInfos(): Promise<SchoolInfo[]> {
-    const { data } = await this.client.get(
-      `https://api.schueler.schule-infoportal.de/${this.short}/api/school`
-    );
+    const data = await this.makeRequest("GET", `${this.baseUrl}/api/school`);
+    //Filtering junk out
     const unwantedKeys = ["test_period", "\x00*\x00ignoreMissing","\x00*\x00exceptKeys","\x00*\x00onlyKeys","addres2"];
+
     const schoolInfos: SchoolInfo[] = Object.entries(data)
       .filter(([key]) => !unwantedKeys.includes(key))
       .map(([key, value]) => ({
@@ -150,9 +202,22 @@ class SchülerPortalApiClient {
     return schoolInfos;
   }
 
+  /**
+   * Gives the Stundenplan for the logged in user
+   * @returns The Stundneplan in an array with it`s day and lessons
+   */
   async getStundenplan(): Promise<Stundenplan[]> {
-    const data = await this.makeRequest("GET",`https://api.schueler.schule-infoportal.de/${this.short}/api/stundenplan`)
-    return data;
+    const data = await this.authedGet(`${this.baseUrl}/api/stundenplan`);
+    console.log(JSON.stringify(data, null, 2));
+
+    const dayMap: Record<number, Stundenplan["day"]> = {0: "monday", 1: "tuesday", 2: "wednesday", 3: "thursday", 4: "friday"};
+    const stundenplan: Stundenplan[] = data.map((item: { data: {day: number}}) => ({
+      day: dayMap[item.data.day],
+    }))
+
+    
+
+    return stundenplan;
   }
 
   /** get termine of entire school */
