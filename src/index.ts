@@ -55,6 +55,7 @@ type Stundenplan = {
   day: "monday" | "tuesday" | "wednesday" | "thursday" | "friday";
   lessons: Stunde[];
 };
+/** Time for the start and beginning of a lesson */
 type Zeittafel = {
   period: number;
   from: string;
@@ -64,7 +65,22 @@ type Zeittafel = {
 
 //Types for HTTP Responses
 type RawStundenplanEntry = { day: number; hour: number; uf: string; room: string };
-type RawZeittafelResponse = {  };
+type RawZeittafelResponse = { zeittafel: { hour: number; value: string; name: string }[] };
+type RawTermin = {
+  start: string;
+  end: string;
+  all_day: boolean;
+  title: string;
+  location: string | null;
+  description: string | null;
+};
+type RawSchulaufgabe = { id: number; klasse: string; fach: string; date: string; typ: string };
+
+type RawKalenderResponse = {
+  calendar: RawTermin[];
+  leistungsnachweise: { schulaufgaben: RawSchulaufgabe[]; ex_temporalen: unknown[] };
+  absenzen: unknown[];
+};
 
 
 // =========
@@ -190,7 +206,7 @@ class SchülerPortalApiClient {
     //Filtering junk out
     const unwantedKeys = ["test_period", "\x00*\x00ignoreMissing","\x00*\x00exceptKeys","\x00*\x00onlyKeys","addres2"];
 
-    const schoolInfos: SchoolInfo[] = Object.entries(data)
+    const schoolInfos: SchoolInfo[] = Object.entries(data.data)
       .filter(([key]) => !unwantedKeys.includes(key))
       .map(([key, value]) => ({
         key,
@@ -226,6 +242,10 @@ class SchülerPortalApiClient {
     }))
   }
 
+  /**
+   * Gives the Zeittafel for the logged in user
+   * @returns The Zeittafel in an array with it`s periods and times
+   */
   async getZeittafel(): Promise<Zeittafel[]>{
     const data = await this.authedGet<RawZeittafelResponse>(`${this.baseUrl}/api/stundenplan`);
 
@@ -235,61 +255,43 @@ class SchülerPortalApiClient {
   });
   }
 
-  /** get termine of entire school */
-  async getTermine(from = 0, to = 0): Promise<Termin[]> {
-    const [param__from, param__to, utc_offset] = this.getFromAndToParams(
-      from,
-      to
-    );
-    const { data } = await this.client.request({
-      method: "GET",
-      url: `https://${this.short}.eltern-portal.org/api/ws_get_termine.php`,
-      params: { from: param__from, to: param__to, utc_offset },
-    });
-    if (data.success === 1) {
-      data.result = data.result.map((t: any) => {
-        t.title = t.title.replaceAll("<br />", "<br>").replaceAll("<br>", "\n");
-        t.title_short = t.title_short
-          .replaceAll("<br />", "<br>")
-          .replaceAll("<br>", "\n");
-        t.startDate = new Date(parseInt(t.start));
-        t.endDate = new Date(parseInt(t.end));
-        t.bo_end = parseInt(t.bo_end);
-        t.id = parseInt(t.id.replace("id_", ""));
-        return t;
-      });
-      data.result = data.result.filter((t: any) => t.start >= param__from);
-      data.result = data.result.filter((t: any) => t.end <= param__to);
-      return data.result;
-    }
-    return [];
-  }
+ private parseApiDate(s: string): Date {
+  return new Date(s.replace(" ", "T"));
+}
 
-  async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
-    const { data } = await this.client.request({
-      method: "GET",
-      url: `https://${this.short}.eltern-portal.org/service/termine/liste/schulaufgaben#10`,
-    });
-    const $ = cheerioLoad(data);
-    const schulaufgaben: Schulaufgabe[] = [];
+async getTermine(): Promise<Termin[]> {
+  const data = await this.authedGet<RawKalenderResponse>(
+    `${this.baseUrl}/api/...` // dein echter Pfad aus dem Network-Tab
+  );
 
-    $(".container #asam_content .row .no_padding_md .table2 tbody tr").each(
-      (index, element) => {
-        const datum = $(element).find("td").eq(0).text().trim();
-        const titel = $(element).find("td").eq(2).text().trim();
+  return data.calendar.map((t) => {
+    const startDate = this.parseApiDate(t.start);
+    let endDate = this.parseApiDate(t.end);
+    if (endDate < startDate) endDate = startDate; // API liefert teils Ende vor Start
 
-        if (titel && datum) {
-          const schaulaufgabe: Schulaufgabe = {
-            id: this.getIdFromTitle(titel),
-            title: titel,
-            date: this.toDate(datum),
-          };
-          schulaufgaben.push(schaulaufgabe);
-        }
-      }
-    );
-    return schulaufgaben;
-  }
+    return {
+      id: this.getIdFromTitle(`${t.title}${t.start}`), // API hat keine ID
+      title: t.title.trim(),
+      startDate,
+      endDate,
+      allDay: t.all_day,
+      location: t.location ?? "",
+      description: t.description ?? "",
+    };
+  });
+}
+
+async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
+  const data = await this.authedGet<RawKalenderResponse>(
+    `${this.baseUrl}/api/...` // gleicher Pfad
+  );
+
+  return data.leistungsnachweise.schulaufgaben.map((s) => ({
+    id: s.id,
+    title: `${s.fach} (${s.klasse})`,
+    date: new Date(`${s.date}T00:00:00`), // sonst UTC statt lokale Zeit
+  }));
+}
 
   private getFromAndToParams(from = 0, to = 0): [number, number, number] {
     const now = Date.now();
