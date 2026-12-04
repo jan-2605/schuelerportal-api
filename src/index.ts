@@ -1,6 +1,5 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse, type AxiosInstance } from "axios";
 import { wrapper } from "axios-cookiejar-support";
-import { load as cheerioLoad } from "cheerio";
 import { JSDOM } from "jsdom";
 import { CookieJar } from "tough-cookie";
 
@@ -11,11 +10,11 @@ type SchoolInfo = {
 type Termin = {
   id: number;
   title: string;
-  title_short: string;
-  class: "event-info";
-  bo_end: 0 | 1;
   startDate: Date;
   endDate: Date;
+  allDay: boolean;
+  location: string;
+  description: string;
 };
 export type Schulaufgabe = {
   id: number;
@@ -40,10 +39,6 @@ type Vertretung = {
   substituteClass: string;
   room: string;
   note: string;
-};
-type VertretungsPlan = {
-  lastUpdate: Date|undefined,
-  substitutions: Vertretung[]
 };
 type Stunde = {
   period: number;
@@ -81,6 +76,20 @@ type RawKalenderResponse = {
   leistungsnachweise: { schulaufgaben: RawSchulaufgabe[]; ex_temporalen: unknown[] };
   absenzen: unknown[];
 };
+type RawVertretungsplanResponse = {
+  data:{
+    date: Date
+    hour: number
+    class: String
+    uf:	String | null
+    vertr_uf: String
+    room: String | null
+    reason: String | null
+    text: String | null
+    abs_teacher:	String
+    vertr_teacher:	String | null
+  }
+}
 
 
 // =========
@@ -255,22 +264,18 @@ class SchülerPortalApiClient {
   });
   }
 
- private parseApiDate(s: string): Date {
-  return new Date(s.replace(" ", "T"));
-}
+
 
 async getTermine(): Promise<Termin[]> {
-  const data = await this.authedGet<RawKalenderResponse>(
-    `${this.baseUrl}/api/...` // dein echter Pfad aus dem Network-Tab
-  );
+  const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
 
   return data.calendar.map((t) => {
     const startDate = this.parseApiDate(t.start);
     let endDate = this.parseApiDate(t.end);
-    if (endDate < startDate) endDate = startDate; // API liefert teils Ende vor Start
+    if (endDate < startDate) endDate = startDate;
 
     return {
-      id: this.getIdFromTitle(`${t.title}${t.start}`), // API hat keine ID
+      id: this.getIdFromTitle(`${t.title}${t.start}`),
       title: t.title.trim(),
       startDate,
       endDate,
@@ -282,103 +287,25 @@ async getTermine(): Promise<Termin[]> {
 }
 
 async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
-  const data = await this.authedGet<RawKalenderResponse>(
-    `${this.baseUrl}/api/...` // gleicher Pfad
-  );
+  const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
 
   return data.leistungsnachweise.schulaufgaben.map((s) => ({
     id: s.id,
     title: `${s.fach} (${s.klasse})`,
-    date: new Date(`${s.date}T00:00:00`), // sonst UTC statt lokale Zeit
+    date: new Date(`${s.date}T00:00:00`),
   }));
 }
 
-  private getFromAndToParams(from = 0, to = 0): [number, number, number] {
-    const now = Date.now();
-    const utc_offset = new Date().getTimezoneOffset();
-    let param__from = from;
-    if (param__from === 0) {
-      param__from = now;
-    }
-    let param__to = to;
-    if (param__to === 0) {
-      param__to = now + 1000 * 60 * 60 * 24 * 90;
-    }
-    //
-    if (`${from}`.length !== 13) {
-      param__from = parseInt(`${param__from}`.padEnd(13, "0"));
-    }
-    if (`${to}`.length !== 13) {
-      param__to = parseInt(`${param__to}`.padEnd(13, "0"));
-    }
-
-    return [param__from, param__to, utc_offset];
-  }
 
   /** get substitutions */
-  async getVertretungsplan(): Promise<VertretungsPlan> {
-    const { data } = await this.client.request({
-      method: "GET",
-      url: `https://${this.short}.eltern-portal.org/service/vertretungsplan`,
-    });
-    const $ = cheerioLoad(data);
+  async getVertretungsplan(): Promise<Vertretung[]> {
+    const data = await this.authedGet<RawVertretungsplanResponse>(`${this.baseUrl}/api/vertretungsplan`);
 
-    const lastUpdate = $('div.main_center div:contains("Stand:")').text();
-    const dateTimeMatch = lastUpdate.match(/Stand:\s(\d{2}\.\d{2}\.\d{4})\s(\d{2}:\d{2}:\d{2})/);
-    let jsDate : Date|undefined = undefined;
-    if (dateTimeMatch) {
-      const [_, datePart, timePart] = dateTimeMatch;
+    return {
 
-      // Convert to a JavaScript Date object
-      const [day, month, year] = datePart.split('.').map(Number);
-      const [hours, minutes, seconds] = timePart.split(':').map(Number);
-      jsDate = new Date(year, month - 1, day, hours, minutes, seconds);
     }
 
-
-    const vertretungsplan: VertretungsPlan = {
-      lastUpdate: jsDate,
-      substitutions: []
-    };
-
-    $('div.main_center div.list.bold:contains("KW")').each((_index, element) => {
-      const $element = $(element);
-      const datestring = $element.text();
-
-      const match = datestring.match(/(\d{2})\.(\d{2})\.(\d{4})/);
-      if (!match || match.length != 4) {
-        return false;
-      }
-      const substitutionDate = new Date(+match[3], +match[2] - 1, +match[1]);
-
-      // find matching table
-      const table = $element.next();
-      if (!table.is("table")) {
-          return false;
-      }
-
-      // row might contain note about 'Keine Vertretungen'
-      if (table.has('tr:nth-child(2) td[align=center]:contains(Keine Vertretungen)').length > 0) {
-          return false;
-      }
-
-      table.find('tr:not(.vp_plan_head)').each((_index, element) => {
-        const $element = $(element);
-        vertretungsplan.substitutions.push({
-          date: substitutionDate,
-          period: Number.parseInt($element.find("td:nth-child(1)").text()),
-          originalTeacher: $element.find("td:nth-child(2)").text(),
-          substituteTeacher: $element.find("td:nth-child(3)").text(),
-          substituteClass: $element.find("td:nth-child(4) span").text().trim(),
-          originalClass: $element.find("td:nth-child(4) span").remove().text().trim(),
-          room: $element.find("td:nth-child(5)").text(),
-          note: $element.find("td:nth-child(6)").text()
-        });
-      });
-    });
-    return vertretungsplan;
   }  
-
 
   private getIdFromTitle(title: string): number {
     let hash = 5381;
@@ -388,19 +315,8 @@ async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
     return hash >>> 0; // Umwandlung in eine positive Ganzzahl
   }
 
-  toDate(dateString: string): Date {
-    const [day, month, year] = dateString.split(".").map(Number);
-    return new Date(year, month - 1, day);
-  }
-
-  // timestamp to date
-  timestampToDate(timestamp: number): Date {
-    return new Date(timestamp);
-  }
-
-  private htmlToPlainText(html: string): string {
-    const dom = new JSDOM(html);
-    return dom.window.document.body.textContent || "";
+  private parseApiDate(s: string): Date {
+    return new Date(s.replace(" ", "T"));
   }
 }
 // =========
