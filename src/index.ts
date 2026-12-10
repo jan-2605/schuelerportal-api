@@ -31,14 +31,16 @@ export type SchülerportalFile = {
   buffer: Buffer;
 };
 type Vertretung = {
+  klasse: string;
   date: Date;
   period: number;
-  originalTeacher: string;
-  substituteTeacher: string;
+  originalTeacher: string | null;
+  substituteTeacher: string | null;
   originalClass: string;
-  substituteClass: string;
-  room: string;
-  note: string;
+  substituteClass: string | null;
+  room: string | null;
+  reason: string | null;
+  note: string | null;
 };
 type Stunde = {
   period: number;
@@ -76,20 +78,21 @@ type RawKalenderResponse = {
   leistungsnachweise: { schulaufgaben: RawSchulaufgabe[]; ex_temporalen: unknown[] };
   absenzen: unknown[];
 };
+type RawVertretung = {
+  date: string;              // JSON kennt kein Date, die API liefert einen String
+  hour: number;
+  class: string;
+  uf: string;
+  vertr_uf: string | null;
+  room: string | null;
+  reason: string | null;
+  text: string | null;
+  abs_teacher: string;
+  vertr_teacher: string | null;
+};
 type RawVertretungsplanResponse = {
-  data:{
-    date: Date
-    hour: number
-    class: String
-    uf:	String | null
-    vertr_uf: String
-    room: String | null
-    reason: String | null
-    text: String | null
-    abs_teacher:	String
-    vertr_teacher:	String | null
-  }
-}
+  data: RawVertretung[];     // <- Array
+};
 
 
 // =========
@@ -301,10 +304,18 @@ async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
   async getVertretungsplan(): Promise<Vertretung[]> {
     const data = await this.authedGet<RawVertretungsplanResponse>(`${this.baseUrl}/api/vertretungsplan`);
 
-    return {
-
-    }
-
+    return data.data.map((s) => ({
+      klasse: s.class,
+      date: this.stringToDate(s.date),
+      period: s.hour,
+      originalTeacher: s.abs_teacher,
+      substituteTeacher: s.vertr_teacher,
+      originalClass: s.uf,
+      substituteClass: s.vertr_uf,
+      room: s.room,
+      reason: s.reason,
+      note: s.text,
+    }));
   }  
 
   private getIdFromTitle(title: string): number {
@@ -317,6 +328,11 @@ async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
 
   private parseApiDate(s: string): Date {
     return new Date(s.replace(" ", "T"));
+  }
+
+  private stringToDate(s: string): Date {
+    const [year, month, day] = s.split("-").map(Number);
+    return new Date(year, month - 1, day)
   }
 }
 // =========
