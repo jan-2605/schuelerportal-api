@@ -23,12 +23,9 @@
   "dependencies": {
     "axios": "1.8.3",
     "axios-cookiejar-support": "5.0.5",
-    "cheerio": "1.0.0",
-    "jsdom": "^26.0.0",
     "tough-cookie": "5.1.2"
   },
   "devDependencies": {
-    "@types/jsdom": "^21.1.7",
     "@types/node": "^22.13.10",
     "unbuild": "3.5.0"
   },

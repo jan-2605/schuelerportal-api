@@ -1,13 +1,12 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse, type AxiosInstance } from "axios";
 import { wrapper } from "axios-cookiejar-support";
-import { JSDOM } from "jsdom";
 import { CookieJar } from "tough-cookie";
 
-type SchoolInfo = {
+export type SchoolInfo = {
   key: string;
   value: string;
 };
-type Termin = {
+export type Termin = {
   id: number;
   title: string;
   startDate: Date;
@@ -23,14 +22,10 @@ export type Schulaufgabe = {
 };
 type SchülerPortalApiClientConfig = {
   short: string;
-  username: string;
+  email: string;
   password: string;
 };
-export type SchülerportalFile = {
-  name: string;
-  buffer: Buffer;
-};
-type Vertretung = {
+export type Vertretung = {
   klasse: string;
   date: Date;
   period: number;
@@ -42,21 +37,25 @@ type Vertretung = {
   reason: string | null;
   note: string | null;
 };
-type Stunde = {
+export type Stunde = {
   period: number;
   subject: string;
   teacher: string | null;
   room: string;
 };
-type Stundenplan = {
+export type Stundenplan = {
   day: "monday" | "tuesday" | "wednesday" | "thursday" | "friday";
   lessons: Stunde[];
 };
 /** Time for the start and beginning of a lesson */
-type Zeittafel = {
+export type Zeittafel = {
   period: number;
   from: string;
   to: string;
+};
+export type Mitteilung = {
+  date: Date;
+  content: string;
 }
 
 
@@ -91,7 +90,11 @@ type RawVertretung = {
   vertr_teacher: string | null;
 };
 type RawVertretungsplanResponse = {
-  data: RawVertretung[];     // <- Array
+  data: RawVertretung[];
+  mitteilungen: {
+    date: string;
+    text: string
+  }[]
 };
 
 
@@ -108,13 +111,13 @@ class SchülerPortalApiClient {
   jar: CookieJar;
   client: AxiosInstance;
   short: string = "";
-  username: string = "";
+  email: string = "";
   password: string = "";
   csrf: string = "";
   
   constructor(config: SchülerPortalApiClientConfig) {
     this.short = config.short;
-    this.username = config.username;
+    this.email = config.email;
     this.password = config.password;
     this.jar = new CookieJar();
     this.client = wrapper(axios.create({ jar: this.jar, withCredentials: true, } as any) as any) as AxiosInstance;
@@ -180,7 +183,7 @@ class SchülerPortalApiClient {
       "POST",
       `${this.baseUrl}/login`,
       undefined,
-      { email: this.username, password: this.password },
+      { email: this.email, password: this.password },
       { maxRedirects: 0, validateStatus: (s) => s < 400 } // 2xx und 3xx okay
     );
     return res.status;
@@ -267,37 +270,35 @@ class SchülerPortalApiClient {
   });
   }
 
+  async getTermine(): Promise<Termin[]> {
+    const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
 
+    return data.calendar.map((t) => {
+      const startDate = this.parseApiDate(t.start);
+      let endDate = this.parseApiDate(t.end);
+      if (endDate < startDate) endDate = startDate;
 
-async getTermine(): Promise<Termin[]> {
-  const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
+      return {
+        id: this.getIdFromTitle(`${t.title}${t.start}`),
+        title: t.title.trim(),
+        startDate,
+        endDate,
+        allDay: t.all_day,
+        location: t.location ?? "",
+        description: t.description ?? "",
+      };
+    });
+  }
 
-  return data.calendar.map((t) => {
-    const startDate = this.parseApiDate(t.start);
-    let endDate = this.parseApiDate(t.end);
-    if (endDate < startDate) endDate = startDate;
+  async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
+    const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
 
-    return {
-      id: this.getIdFromTitle(`${t.title}${t.start}`),
-      title: t.title.trim(),
-      startDate,
-      endDate,
-      allDay: t.all_day,
-      location: t.location ?? "",
-      description: t.description ?? "",
-    };
-  });
-}
-
-async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
-  const data = await this.authedGet<RawKalenderResponse>(`${this.baseUrl}/api/termine`);
-
-  return data.leistungsnachweise.schulaufgaben.map((s) => ({
-    id: s.id,
-    title: `${s.fach} (${s.klasse})`,
-    date: new Date(`${s.date}T00:00:00`),
-  }));
-}
+    return data.leistungsnachweise.schulaufgaben.map((s) => ({
+      id: s.id,
+      title: `${s.fach} (${s.klasse})`,
+      date: new Date(`${s.date}T00:00:00`),
+    }));
+  }
 
 
   /** get substitutions */
@@ -317,6 +318,15 @@ async getSchulaufgabenplan(): Promise<Schulaufgabe[]> {
       note: s.text,
     }));
   }  
+
+  async getMitteilungen(): Promise<Mitteilung[]> {
+    const data = await this.authedGet<RawVertretungsplanResponse>(`${this.baseUrl}/api/vertretungsplan`);
+
+    return data.mitteilungen.map((s) => ({
+      date: this.stringToDate(s.date),
+      content: s.text,
+    }))
+  }
 
   private getIdFromTitle(title: string): number {
     let hash = 5381;
