@@ -1,6 +1,6 @@
 {
   "name": "schuelerportal-api",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "unofficial API for connecting to schülerportal by art soft and more GmbH",
   "homepage": "https://github.com/jan-2605/schuelerportal-api#readme",
   "bugs": {
