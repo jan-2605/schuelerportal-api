@@ -3,8 +3,13 @@
   "version": "1.0.0",
   "description": "unofficial API for connecting to schülerportal by art soft and more GmbH",
   "homepage": "https://github.com/jan-2605/schuelerportal-api#readme",
-  "bugs": { "url": "https://github.com/jan-2605/schuelerportal-api/issues" },
-  "repository": { "type": "git", "url": "git+https://github.com/jan-2605/schuelerportal-api.git" },
+  "bugs": {
+    "url": "https://github.com/jan-2605/schuelerportal-api/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jan-2605/schuelerportal-api.git"
+  },
   "license": "MIT",
   "author": "Jan Grez",
   "type": "module",
@@ -18,16 +23,28 @@
       "types": "./dist/index.d.ts"
     }
   },
-  "files": ["./package.json", "./dist"],
-  "scripts": { "build": "unbuild" },
+  "files": [
+    "./package.json",
+    "./dist"
+  ],
+  "scripts": {
+    "build": "unbuild"
+  },
   "dependencies": {
-    "axios": "1.8.3",
+    "axios": "^1.23.0",
     "axios-cookiejar-support": "5.0.5",
     "tough-cookie": "5.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
-    "unbuild": "3.5.0"
+    "unbuild": "^2.0.0"
   },
-  "pnpm": { "onlyBuiltDependencies": ["esbuild"] }
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "allowScripts": {
+    "esbuild@0.19.12": true
+  }
 }
